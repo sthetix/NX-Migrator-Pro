@@ -11,6 +11,34 @@ from core.partition_models import DiskLayout, Partition, PartitionType
 SECTOR_SIZE = 512
 ALIGN_SECTORS = 0x8000  # 16MB alignment
 
+# Must match how migration_engine formats with fat32format.exe (-c128)
+FAT32_CLUSTER_SECTORS = 128
+FAT32_RESERVED_SECTORS = 32
+FAT32_DATA_ALIGN_SECTORS = 8  # 4KB
+
+
+def fat32_data_offset(partition_sectors: int) -> int:
+    """First data sector, relative to the partition, as laid out by fat32format.exe"""
+    fat_sectors = (4 * (partition_sectors - FAT32_RESERVED_SECTORS)
+                   // (FAT32_CLUSTER_SECTORS * SECTOR_SIZE + 8)) + 1
+    return FAT32_RESERVED_SECTORS + 2 * fat_sectors
+
+
+def align_fat32_size_mb(size_mb: int) -> int:
+    """
+    Shrink a FAT32 partition (by less than 32MB) until its data area is 4KB aligned.
+
+    The L4T U-Boot reads unaligned files through a buffer from its small heap. With an
+    unaligned data area the kernel does not fit and Linux fails to boot with
+    "Wrong Image Format for bootm command".
+    """
+    aligned_mb = size_mb
+    while aligned_mb > 0:
+        if fat32_data_offset(aligned_mb * 1024 * 1024 // SECTOR_SIZE) % FAT32_DATA_ALIGN_SECTORS == 0:
+            return aligned_mb
+        aligned_mb -= 1
+    return size_mb
+
 class PartitionScanner:
     """Scans disks and detects hekate partition layouts"""
 
@@ -299,6 +327,14 @@ class PartitionScanner:
             else:
                 chosen = duplicates[0]
 
+            # Hekate locates emuMMC through the MBR. If the GPT entry of the same partition
+            # starts elsewhere, the MBR entry is the one that matches the real data.
+            if chosen.category == 'emuMMC':
+                mbr_part = next((d for d in duplicates if d.in_mbr), None)
+                if mbr_part and mbr_part.start_sector != chosen.start_sector:
+                    logger.warning(f"emuMMC start differs: GPT {chosen.start_sector}, MBR {mbr_part.start_sector}. Using MBR.")
+                    chosen.start_sector = mbr_part.start_sector
+
             # Merge flags: if partition exists in both MBR and GPT, mark both as True
             chosen.in_mbr = any(d.in_mbr for d in duplicates)
             chosen.in_gpt = any(d.in_gpt for d in duplicates)
@@ -411,6 +447,8 @@ class PartitionScanner:
             fat32_size_mb = total_disk_mb - reserved_mb
         else:
             fat32_size_mb = source_layout.fat32_size_mb
+
+        fat32_size_mb = align_fat32_size_mb(fat32_size_mb)
 
         # Create partition objects (in order)
         # 1. FAT32
