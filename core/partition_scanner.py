@@ -394,18 +394,11 @@ class PartitionScanner:
             total_disk_mb = (target_layout.total_sectors * SECTOR_SIZE) // (1024 * 1024)
             start_alignment_mb = ALIGN_SECTORS // 2048  # 16MB starting alignment
 
-            # Reserve space at end of disk to prevent partition boundary issues
-            # This accounts for:
-            # - Worst-case 16MB alignment gap between partitions
-            # - GPT backup structures (33 sectors for entries + 1 sector for header)
-            # - Windows sector access quirks near disk boundaries
-            # - Safety margin to prevent "sector not found" errors
-            if target_layout.has_gpt:
-                # GPT: Reserve for backup structures + alignment + safety
-                end_reserve_mb = 20
-            else:
-                # MBR: Reserve for alignment + safety (no GPT backup needed)
-                end_reserve_mb = 20
+            # Reserve space at end of disk to prevent partition boundary issues.
+            # Each group after FAT32 (Linux, Android, emuMMC) is aligned to 16MB, so up
+            # to three alignment gaps can add up. The extra 20MB covers the GPT backup
+            # structures and keeps a safety margin near the end of the disk.
+            end_reserve_mb = 3 * start_alignment_mb + 20
 
             reserved_mb = total_reserved_mb + start_alignment_mb + end_reserve_mb
             fat32_size_mb = total_disk_mb - reserved_mb
